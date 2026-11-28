@@ -2,19 +2,19 @@
 
 **Flagsmith X-Ray** is a zero-config Chrome Extension (Manifest V3) + self-hosted Flagsmith stack + interactive demo storefront built for the Flagsmith Hackathon ("Run Flagsmith yourself and build around it").
 
-It gives developers and QA engineers an instant **X-Ray view** into any web app using Flagsmith:
-- **Zero-config traffic inspection**: Automatically intercepts Flagsmith `/api/v1/flags/` and `/api/v1/identities/` requests (`fetch` and `XMLHttpRequest`) in the `MAIN` world at `document_start`.
-- **Source attribution (`Default` vs. `Segment / Identity` vs. `Local Override`)**: When an identity is active, X-Ray fetches the environment's baseline `/api/v1/flags/` using the intercepted `X-Environment-Key` and diffs every flag to show whether its current state came from the environment default or a segment/identity override.
-- **Zero-side-effect Local Overrides**: Toggle booleans or edit remote config values (`string`, `number`, `JSON`) locally in-flight before the Flagsmith SDK receives the response—without mutating the Flagsmith server for other users.
-- **Instant Live Updates**: When `window.flagsmith` is exposed on the page, toggling an override triggers `window.flagsmith.getFlags()` for immediate UI updates without a full page reload.
-- **Shareable QA States**: Export and import local overrides as JSON, available in both the **Extension Popup** and the **`Flagsmith X-Ray` Chrome DevTools Panel**.
+It gives developers and QA engineers an **X-Ray view** into browser-side Flagsmith traffic:
+- **Traffic inspection**: Hooks `fetch` and `XMLHttpRequest` in the page's `MAIN` world at `document_start` to observe requests to `/api/v1/flags/` and `/api/v1/identities/`.
+- **Source labels**: When the environment baseline is available, X-Ray compares it with the identity response. It labels differences `Segment / Identity` and unchanged values `Default`. This comparison cannot identify the specific rule or detect an override that returns the same value as the default. `Local Override` indicates a change applied by the extension.
+- **Local overrides**: Toggle flags or edit their config values by rewriting responses in the browser. The extension does not change flag settings on the Flagsmith server.
+- **Live refresh**: If the page exposes `window.flagsmith.getFlags()`, applying or resetting overrides calls it to refresh the app's flags.
+- **Shareable QA states**: Export and import local overrides as JSON from the extension popup or the **Flagsmith X-Ray** DevTools panel.
 
 ---
 
 ## Project Structure
 
 ```text
-flagsmith-hackathon/
+flagsmith-x-ray-extension/
 ├── docker-compose.yml       # Self-hosted Flagsmith + PostgreSQL on http://localhost:8000
 ├── scripts/seed.mjs         # Idempotent seed script (admin, org, project, flags, beta_users segment, .env.local)
 ├── demo-app/                # Vite + React + TypeScript storefront using the official `flagsmith` JS SDK
@@ -46,7 +46,7 @@ Flagsmith will be available at `http://localhost:8000`.
 npm run seed
 ```
 
-This idempotent script waits for `http://localhost:8000/health`, creates/logs in the local admin user (`admin@xray.local` / `XRayDemo123!`), creates **X-Ray Demo Org** and **X-Ray Demo App**, seeds 5 feature flags (`new_checkout_ui`, `dark_mode`, `promo_banner`, `ai_recommendations`, `max_items_per_page`), creates the `beta_users` segment (`beta == true`) with segment overrides, and writes `VITE_FLAGSMITH_ENV_KEY` + `VITE_FLAGSMITH_API` to `demo-app/.env.local`.
+The script waits for `http://localhost:8000/health` and signs in or registers the demo admin (`admin@xray.local` / `XRayDemo123!`). It creates or reuses **X-Ray Demo Org** and **X-Ray Demo App**, seeds the demo configuration, and writes the environment key and API base URL to `demo-app/.env.local` as `VITE_FLAGSMITH_ENV_KEY` and `VITE_FLAGSMITH_API`.
 
 ### 4. Start the Demo Web App
 
@@ -71,17 +71,7 @@ npm run build:extension
 
 ## How Flagsmith Is Used
 
-- **Self-Hosted Core (`docker-compose.yml`)**: Runs `flagsmith/flagsmith:latest` backed by `postgres:15-alpine` with registration and CORS enabled for local development.
-- **Flagsmith Management REST API (`scripts/seed.mjs`)**: Automates provisioning of organization, project, `Development` environment, feature flags (boolean + remote config), and `beta_users` segment rules/overrides.
-- **Official `flagsmith` JS SDK (`demo-app/`)**: Initializes `flagsmith.init(...)`, switches identities via `flagsmith.identify(...)` / `flagsmith.logout()`, and exposes `window.flagsmith` for live `getFlags()` refreshes.
-- **Runtime SDK Interception (`extension/`)**: Patches `/api/v1/flags/` and `/api/v1/identities/` responses in-flight and queries `/api/v1/flags/` with `X-Environment-Key` to compute `Default` vs. `Segment / Identity` attribution.
-
----
-
-## 60-Second Demo Video Walkthrough Script
-
-1. **[0:00 – 0:12] Problem & Stack**: Show `docker compose up -d` and `npm run seed` running against self-hosted Flagsmith on `localhost:8000`, automatically writing `demo-app/.env.local`.
-2. **[0:12 – 0:25] Default vs. Segment Attribution**: Open the Demo Storefront (`localhost:5173`) as `Anonymous`—open **Flagsmith X-Ray** in Chrome DevTools and show all 5 flags tagged `Default`. Click **Alice (`beta=true`)** in the storefront; show `new_checkout_ui`, `ai_recommendations`, and `promo_banner` instantly turn blue with `Segment / Identity` badges.
-3. **[0:25 – 0:42] Zero-Side-Effect Local Overrides**: Switch back to **Bob (`beta=false`)**. In X-Ray, toggle `dark_mode` ON, toggle `new_checkout_ui` ON, and change `max_items_per_page` to `2` and `promo_banner` to `"QA Test Banner"`. Watch the storefront update live with zero server changes.
-4. **[0:42 – 0:55] Shareable QA States**: Click **Export JSON** to download the override state, click **Reset All Overrides** to restore the server state, then **Import JSON** to replay the exact bug/feature state.
-5. **[0:55 – 1:00] Wrap-up**: Show that reloading the page preserves local overrides via `localStorage` + `chrome.storage.local`, while the Flagsmith dashboard remains untouched.
+- **Self-hosted Flagsmith (`docker-compose.yml`).** Docker Compose publishes `flagsmith/flagsmith:latest` on port 8000, backed by `postgres:15-alpine`. The stack is configured for local registration and permissive CORS.
+- **Management API (`scripts/seed.mjs`).** The seed script provisions the `Development` environment and five flags for checkout, dark mode, the promo banner, recommendations, and the catalog limit. It seeds a `beta_users` segment for users with the `beta=true` trait. Segment overrides enable Express Checkout and recommendations and replace the promo banner text.
+- **Client SDK (`demo-app/`).** The storefront initializes the `flagsmith` JavaScript SDK with the seeded environment key and API URL. It calls `identify()` with Alice's or Bob's traits and `logout()` when switching back to Anonymous. It uses `hasFeature()` for enabled states and `getValue()` for the banner text and catalog limit.
+- **Browser extension (`extension/`).** X-Ray reads the observed `X-Environment-Key` header and requests `/api/v1/flags/` from the same API base to get the anonymous baseline for identity comparisons. Local overrides change the enabled state or config value in the response the browser app receives.
